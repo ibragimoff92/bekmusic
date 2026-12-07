@@ -339,24 +339,23 @@
     // ==========================================
     // QO'SHIQLAR RO'YXATI (Yangi qo'shiqlarni shu yerga qo'shasiz)
     // ==========================================
-    const tracks = [
-      {
-        title: "Demo Trek 1 (Namuna)",
-        artist: "Bekmusic",
-        src: "https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3"
-      },
-      {
-        title: "Demo Trek 2 (Namuna)",
-        artist: "Bekmusic",
-        src: "https://www.soundhelix.com/examples/mp3/SoundHelix-Song-2.mp3"
-      }
-      // O'zingizning MP3 faylingizni qo'shish namunasi:
-      // {
-      //   title: "Yangi Qo'shiq Nomi",
-      //   artist: "Bekmusic",
-      //   src: "music/qoshiq1.mp3"
-      // }
-    ];
+    let tracks = [];
+
+async function loadTracks() {
+  try {
+    const res = await fetch("./tracks.json?t=" + Date.now());
+    if (!res.ok) throw new Error("tracks.json yuklanmadi");
+    tracks = await res.json();
+    renderTracks(searchInput ? searchInput.value : "");
+  } catch (err) {
+    console.error(err);
+  }
+}
+
+loadTracks();
+
+];
+
 
     const trackListEl = document.getElementById('trackList');
     const searchInput = document.getElementById('searchInput');
