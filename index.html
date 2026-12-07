@@ -1,0 +1,61 @@
+      });
+    }
+
+    function loadAndPlay(index) {
+      currentIndex = index;
+      const track = tracks[currentIndex];
+      audio.src = track.src;
+      npTitle.textContent = track.title;
+      audio.play();
+      isPlaying = true;
+      playBtn.textContent = "⏸";
+      renderTracks(searchInput.value);
+    }
+
+    playBtn.onclick = () => {
+      if (!audio.src && tracks.length > 0) {
+        loadAndPlay(0);
+        return;
+      }
+      if (isPlaying) {
+        audio.pause();
+        isPlaying = false;
+        playBtn.textContent = "▶";
+      } else {
+        audio.play();
+        isPlaying = true;
+        playBtn.textContent = "⏸";
+      }
+      renderTracks(searchInput.value);
+    };
+
+    prevBtn.onclick = () => {
+      currentIndex = (currentIndex - 1 + tracks.length) % tracks.length;
+      loadAndPlay(currentIndex);
+    };
+
+    nextBtn.onclick = () => {
+      currentIndex = (currentIndex + 1) % tracks.length;
+      loadAndPlay(currentIndex);
+    };
+
+    audio.ontimeupdate = () => {
+      const percent = (audio.currentTime / audio.duration) * 100 || 0;
+      progressBar.style.width = `${percent}%`;
+      npTime.textContent = `${formatTime(audio.currentTime)} / ${formatTime(audio.duration)}`;
+    };
+
+    audio.onended = () => nextBtn.onclick();
+
+    progressContainer.onclick = (e) => {
+      const width = progressContainer.clientWidth;
+      const clickX = e.offsetX;
+      audio.currentTime = (clickX / width) * audio.duration;
+    };
+
+    searchInput.oninput = (e) => renderTracks(e.target.value);
+
+    renderTracks();
+  </script>
+</body>
+</html>
