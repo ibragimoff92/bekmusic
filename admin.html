@@ -61,6 +61,7 @@
       background: #0c0f1a;
       border: 1px solid #262d45;
       white-space: pre-line;
+      word-break: break-word;
     }
     .ok { border-color: #10b981; color: #6ee7b7; }
     .err { border-color: #ef4444; color: #fca5a5; }
@@ -73,7 +74,7 @@
     <p class="sub">MP3 faylni yuklang — u avtomatik <code>music/</code> papkasiga tushadi va <code>tracks.json</code> ga qo‘shiladi.</p>
 
     <label>GitHub Token (Fine-grained / Contents Read &amp; Write)</label>
-    <input type="password" id="token" placeholder="github_pat_..." />
+    <input type="password" id="token" placeholder="github_pat_..." autocomplete="off" />
     <div class="hint">Token faqat shu brauzerda saqlanadi.</div>
 
     <label>Qo‘shiq nomi</label>
@@ -85,7 +86,7 @@
     <label>MP3 fayl</label>
     <input type="file" id="mp3File" accept=".mp3,audio/*" />
 
-    <button id="uploadBtn" onclick="publishTrack()">Yuklash va Saytga Qo‘shish</button>
+    <button id="uploadBtn" type="button" onclick="publishTrack()">Yuklash va Saytga Qo‘shish</button>
 
     <div id="status" class="status">Tayyor. Ma’lumotlarni kiriting.</div>
   </div>
@@ -110,23 +111,29 @@
       statusBox.className = "status " + type;
     }
 
+    function arrayBufferToBase64(buffer) {
+      const bytes = new Uint8Array(buffer);
+      const chunkSize = 0x8000;
+      let bin = "";
+      for (let i = 0; i < bytes.length; i += chunkSize) {
+        const chunk = bytes.subarray(i, i + chunkSize);
+        bin += String.fromCharCode.apply(null, chunk);
+      }
+      return btoa(bin);
+    }
+
     function fileToBase64(file) {
       return new Promise((resolve, reject) => {
         const reader = new FileReader();
-        reader.onload = () => {
-          const base64 = reader.result.split(",")[1];
-          resolve(base64);
-        };
-        reader.onerror = reject;
-        reader.readAsDataURL(file);
+        reader.onload = () => resolve(arrayBufferToBase64(reader.result));
+        reader.onerror = () => reject(new Error("MP3 faylni o‘qishda xatolik yuz berdi."));
+        reader.readAsArrayBuffer(file);
       });
     }
 
     function toBase64Utf8(str) {
       const bytes = new TextEncoder().encode(str);
-      let bin = "";
-      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-      return btoa(bin);
+      return arrayBufferToBase64(bytes.buffer);
     }
 
     function fromBase64Utf8(b64) {
@@ -137,14 +144,148 @@
     }
 
     function cleanFileName(name) {
-      return name
+      const dotIdx = name.lastIndexOf(".");
+      const base = dotIdx > 0 ? name.slice(0, dotIdx) : name;
+      const ext = dotIdx > 0 ? name.slice(dotIdx).toLowerCase() : ".mp3";
+      const safeBase = base
         .toLowerCase()
-        .replace(/[^a-z0-9._-]/g, "_")
-        .replace(/_+/g, "_");
+        .replace(/[^a-z0-9_-]+/g, "-")
+        .replace(/-+/g, "-")
+        .replace(/^-|-$/g, "") || "track";
+      const safeExt = ext === ".mp3" ? ".mp3" : ".mp3";
+      return `${safeBase}${safeExt}`;
     }
 
     async function ghGetFile(path, token) {
       const res = await fetch(
-        `https://api.github.com/repos/${OWNER}/${REPO}/contents/${path}?ref=${BRANCH}`,
+        `https://api.github.com/repos/${OWNER}/${REPO}/contents/${encodeURIComponent(path).replace(/%2F/g, "/")}?ref=${BRANCH}`,
         {
           headers: {
+            "Authorization": `Bearer ${token}`,
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28"
+          }
+        }
+      );
+
+      if (res.status === 404) return null;
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(`GET ${path} (${res.status}): ${data.message || res.statusText}`);
+      }
+      return data;
+    }
+
+    async function ghPutFile(path, contentBase64, message, token, sha = null) {
+      const body = {
+        message,
+        content: contentBase64,
+        branch: BRANCH
+      };
+      if (sha) body.sha = sha;
+
+      const res = await fetch(
+        `https://api.github.com/repos/${OWNER}/${REPO}/contents/${encodeURIComponent(path).replace(/%2F/g, "/")}`,
+        {
+          method: "PUT",
+          headers: {
+            "Authorization": `Bearer ${token}`,
+            "Accept": "application/vnd.github+json",
+            "Content-Type": "application/json",
+            "X-GitHub-Api-Version": "2022-11-28"
+          },
+          body: JSON.stringify(body)
+        }
+      );
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(`PUT ${path} (${res.status}): ${data.message || res.statusText}`);
+      }
+      return data;
+    }
+
+    async function publishTrack() {
+      const token = tokenInput.value.trim();
+      const title = titleInput.value.trim();
+      const artist = artistInput.value.trim() || "Bekmusic";
+      const file = fileInput.files && fileInput.files[0];
+
+      if (!token) {
+        setStatus("Xato: GitHub Token kiriting.", "err");
+        return;
+      }
+      if (!title) {
+        setStatus("Xato: Qo‘shiq nomini kiriting.", "err");
+        return;
+      }
+      if (!file) {
+        setStatus("Xato: MP3 fayl tanlang.", "err");
+        return;
+      }
+
+      btn.disabled = true;
+      localStorage.setItem("bekmusic_gh_token", token);
+
+      try {
+        setStatus("1/3 MP3 fayl o‘qilmoqda...", "");
+        const base64Audio = await fileToBase64(file);
+
+        const baseClean = cleanFileName(file.name);
+        const uniqueName = `${Date.now()}-${baseClean}`;
+        const repoMp3Path = `music/${uniqueName}`;
+
+        setStatus(`2/3 ${repoMp3Path} GitHub ga yuklanmoqda...`, "");
+        const existingMp3 = await ghGetFile(repoMp3Path, token);
+        await ghPutFile(
+          repoMp3Path,
+          base64Audio,
+          `Add ${repoMp3Path}`,
+          token,
+          existingMp3 ? existingMp3.sha : null
+        );
+
+        setStatus("3/3 tracks.json yangilanmoqda...", "");
+        const tracksFile = await ghGetFile("tracks.json", token);
+        let tracks = [];
+        let tracksSha = null;
+
+        if (tracksFile && tracksFile.content) {
+          tracksSha = tracksFile.sha;
+          const decoded = fromBase64Utf8(tracksFile.content);
+          const parsed = JSON.parse(decoded);
+          if (Array.isArray(parsed)) tracks = parsed;
+        }
+
+        const trackUrl = `https://${OWNER}.github.io/${REPO}/${repoMp3Path}`;
+        tracks.unshift({
+          title,
+          artist,
+          src: trackUrl
+        });
+
+        const updatedJson = JSON.stringify(tracks, null, 2) + "\n";
+        await ghPutFile(
+          "tracks.json",
+          toBase64Utf8(updatedJson),
+          `Add track: ${title}`,
+          token,
+          tracksSha
+        );
+
+        setStatus(
+          `3/3 Tayyor!\nQo‘shiq: ${title}\nFayl: ${repoMp3Path}\nGitHub Pages 1–2 daqiqada yangilanadi.`,
+          "ok"
+        );
+        titleInput.value = "";
+        fileInput.value = "";
+      } catch (err) {
+        setStatus(`Xatolik:\n${err.message || err}`, "err");
+      } finally {
+        btn.disabled = false;
+      }
+    }
+  </script>
+</body>
+</html>
